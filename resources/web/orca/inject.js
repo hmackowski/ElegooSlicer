@@ -127,8 +127,221 @@ to {
     document.body.appendChild(buttonContainer);
 }
 
+function slicerAddCameraFullscreen() {
+    if (window.is_slicer_system_page) {
+        return;
+    }
+
+    const containerSelector = '.video-container';
+    const expandedAttribute = 'data-slicer-camera-expanded';
+    const hiddenAttribute = 'data-slicer-camera-controls-hidden';
+    const expandIcon = 'M9 3H3v6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6';
+    const exitIcon = 'M3 9h6V3 M21 9h-6V3 M15 21v-6h6 M3 15h6v6';
+
+    let camera = null;
+    let fallback = false;
+    let pending = false;
+    let hideTimer;
+    let syncScheduled = false;
+
+    const style = document.createElement('style');
+    style.textContent = `
+.video-container > .slicer-camera-fullscreen-button {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    z-index: 20;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 6px;
+    border: 0;
+    border-radius: 4px;
+    background: rgba(31, 31, 31, .85);
+    color: white;
+    cursor: pointer;
+    transition: opacity .15s, background .15s;
+}
+.video-container > .slicer-camera-fullscreen-button:hover {
+    background: #444;
+}
+.video-container > .slicer-camera-fullscreen-button:focus-visible {
+    outline: 2px solid white;
+    outline-offset: 2px;
+}
+.video-container[data-slicer-camera-expanded] {
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 2147483647 !important;
+    width: 100% !important;
+    height: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    margin: 0 !important;
+    background: #000;
+}
+.video-container[data-slicer-camera-expanded] > .relative {
+    width: 100%;
+    height: 100%;
+}
+.video-container[data-slicer-camera-expanded] .video-img,
+.video-container[data-slicer-camera-expanded] video {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    object-fit: contain !important;
+}
+.video-container[data-slicer-camera-expanded] > .relative > div[style] {
+    height: 100%;
+}
+.video-container[data-slicer-camera-controls-hidden] > .slicer-camera-fullscreen-button:not(:focus-visible),
+.video-container.is-playing[data-slicer-camera-controls-hidden] .video-control-btn:not(:focus-visible) {
+    opacity: 0;
+    pointer-events: none;
+}
+`;
+    document.head.appendChild(style);
+
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'slicer-camera-fullscreen-button';
+
+    function hasCamera(container) {
+        return container && container.querySelector('.video-img, .video-control-btn, video');
+    }
+
+    function isExpanded() {
+        return camera && (document.fullscreenElement === camera || fallback);
+    }
+
+    function showControls() {
+        clearTimeout(hideTimer);
+        if (!camera) {
+            return;
+        }
+        camera.removeAttribute(hiddenAttribute);
+        if (isExpanded()) {
+            hideTimer = setTimeout(function () {
+                if (isExpanded()) {
+                    camera.setAttribute(hiddenAttribute, '');
+                }
+            }, 3000);
+        }
+    }
+
+    function updateButton() {
+        const expanded = Boolean(isExpanded());
+        const label = expanded ? 'Exit fullscreen' : 'Fullscreen';
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        button.setAttribute('aria-pressed', String(expanded));
+        button.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="' + (expanded ? exitIcon : expandIcon) + '"/></svg>';
+        if (camera) {
+            camera.toggleAttribute(expandedAttribute, expanded);
+        }
+        showControls();
+    }
+
+    async function toggleFullscreen() {
+        if (!camera || pending) {
+            return;
+        }
+        const target = camera;
+        pending = true;
+        try {
+            if (document.fullscreenElement === target) {
+                await document.exitFullscreen();
+            } else if (fallback) {
+                fallback = false;
+            } else if (hasCamera(target) && !document.fullscreenElement) {
+                try {
+                    if (!target.requestFullscreen || !document.fullscreenEnabled) {
+                        throw new Error('Fullscreen API unavailable');
+                    }
+                    await target.requestFullscreen();
+                } catch (error) {
+                    /* Some embedded webviews deny native fullscreen. Fill the device view instead. */
+                    if (camera === target && target.isConnected) {
+                        fallback = true;
+                    }
+                }
+            }
+        } finally {
+            pending = false;
+            updateButton();
+        }
+    }
+
+    function onDoubleClick(event) {
+        if (event.target.closest('button, .video-control-btn')) {
+            return;
+        }
+        event.preventDefault();
+        toggleFullscreen();
+    }
+
+    function syncCamera() {
+        syncScheduled = false;
+        if (camera && camera.isConnected && (hasCamera(camera) || isExpanded())) {
+            if (button.parentElement !== camera) {
+                camera.appendChild(button);
+            }
+            return;
+        }
+        if (camera) {
+            camera.removeAttribute(expandedAttribute);
+            camera.removeAttribute(hiddenAttribute);
+            camera.removeEventListener('dblclick', onDoubleClick);
+            camera.removeEventListener('pointermove', showControls);
+            button.remove();
+            clearTimeout(hideTimer);
+            fallback = false;
+        }
+        camera = Array.from(document.querySelectorAll(containerSelector)).find(hasCamera) || null;
+        if (camera) {
+            camera.appendChild(button);
+            camera.addEventListener('dblclick', onDoubleClick);
+            camera.addEventListener('pointermove', showControls);
+            updateButton();
+        }
+    }
+
+    button.addEventListener('click', function (event) {
+        event.stopPropagation();
+        toggleFullscreen();
+    });
+    button.addEventListener('focus', showControls);
+
+    document.addEventListener('fullscreenchange', function () {
+        updateButton();
+        syncCamera();
+    });
+    document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && fallback) {
+            event.preventDefault();
+            event.stopPropagation();
+            fallback = false;
+            updateButton();
+            syncCamera();
+        }
+    }, true);
+
+    /* Vue mounts and replaces the camera asynchronously when the printer connects. */
+    const observer = new MutationObserver(function () {
+        if (!syncScheduled) {
+            syncScheduled = true;
+            requestAnimationFrame(syncCamera);
+        }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    syncCamera();
+}
+
 document.addEventListener('DOMContentLoaded', function () {
     console.log('DOMContentLoaded');
     hookNativeFunction();
     slicerAddButtons();
+    slicerAddCameraFullscreen();
 });
